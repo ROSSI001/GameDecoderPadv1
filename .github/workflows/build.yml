@@ -1,44 +1,55 @@
-name: Build Game Decoder Pad
-
+name: Build Game Decoder Pad (signed)
 on:
   workflow_dispatch:
   push:
-
+    branches: [main]
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
-
       - name: Extract source
         run: unzip -o GameDecoderPad-v1.1-source.zip
-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
-
       - name: Install Android SDK
         run: |
-          sdkmanager --list
           sdkmanager --channel=3 "platforms;android-37.0" || sdkmanager --channel=3 "platforms;android-37"
           sdkmanager "build-tools;36.0.0"
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
-
-      - name: Compile APK
+          cache-disabled: true
+      - name: Build signed release
         working-directory: GameDecoderPad-v1.1
-        run: gradle assembleDebug --no-daemon --stacktrace
-
+        env:
+          GDP_KEYSTORE_B64: ${{ secrets.GDP_KEYSTORE_B64 }}
+          GDP_KEY_PASSWORD: ${{ secrets.GDP_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$GDP_KEYSTORE_B64" || -z "$GDP_KEY_PASSWORD" ]]; then
+            echo 'Configure GDP_KEYSTORE_B64 and GDP_KEY_PASSWORD repository secrets first.'
+            exit 1
+          fi
+          umask 077
+          export GDP_KEYSTORE="$RUNNER_TEMP/gamedecoder.p12"
+          trap 'rm -f "$GDP_KEYSTORE"' EXIT
+          printf '%s' "$GDP_KEYSTORE_B64" | base64 --decode > "$GDP_KEYSTORE"
+          unset GDP_KEYSTORE_B64
+          gradle assembleRelease --no-daemon --stacktrace
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/dist/GameDecoderPad.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$GITHUB_WORKSPACE/dist/GameDecoderPad.apk"
       - uses: actions/upload-artifact@v4
         with:
-          name: GameDecoderPad-APK
-          path: GameDecoderPad-v1.1/app/build/outputs/apk/debug/app-debug.apk
+          name: GameDecoderPad-signed-APK
+          path: dist/GameDecoderPad.apk
+          if-no-files-found: error
           
